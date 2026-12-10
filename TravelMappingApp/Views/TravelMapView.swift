@@ -518,7 +518,10 @@ struct TravelMapView: View {
             }
         }
 
-        guard let seg = bestSeg, bestDist < 200 else { return }
+        // About a fingertip at any zoom: 200 m, or ~3.5% of the visible height (≈18 pt on
+        // a phone). A flat 200 m needed a 1-point-accurate tap at regional zoom.
+        let tolerance = max(200, (camera.region?.span.latitudeDelta ?? 0) * 111_320 * 0.035)
+        guard let seg = bestSeg, bestDist < tolerance else { return }
 
         if isSelectMode {
             if selectedSegmentIDs.contains(seg.id) {
