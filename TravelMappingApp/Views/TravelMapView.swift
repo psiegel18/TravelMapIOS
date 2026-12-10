@@ -24,6 +24,8 @@ struct TravelMapView: View {
     /// so while one is running a reappearing view must not restart loading.
     @State private var regionChangeLoads = 0
     @State private var errorMessage: String?
+    /// The last load got no region data at all; the next appearance (or a tap) retries
+    @State private var loadFailed = false
     /// Status filter (Traveled / Remaining), applied within the enabled modes. At least one
     /// stays on — turning one off with the other already off switches the other on.
     @State private var showClinched = true
@@ -273,12 +275,20 @@ struct TravelMapView: View {
                 }
 
                 if let error = errorMessage {
-                    Text(error)
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(TMDesign.redChipFG)
-                        .padding(10)
-                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        .accessibilityLabel("Error: \(error)")
+                    Button {
+                        guard loadFailed else { return }
+                        Task { await loadSegments() }
+                    } label: {
+                        Text(loadFailed ? "\(error) Tap to try again." : error)
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(TMDesign.redChipFG)
+                            .padding(10)
+                            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!loadFailed)
+                    .accessibilityLabel("Error: \(error)")
+                    .accessibilityHint(loadFailed ? "Tries loading the map again" : "")
                 }
 
                 // Mileage chip, bottom-left (audit §6)
@@ -377,7 +387,8 @@ struct TravelMapView: View {
             guard !mapDataLoaded else { return }
             if !didChooseInitialRegions {
                 await loadRegions()
-            } else if isLoading && regionChangeLoads == 0 {
+            } else if (isLoading && regionChangeLoads == 0) || loadFailed {
+                // (or the last load got nothing at all — offline, TM down: try again)
                 // Going away cancelled the .task-owned load. This one supersedes it, so it stops
                 // at its next check whether or not it has got there yet.
                 await loadSegments()
@@ -1512,6 +1523,7 @@ struct TravelMapView: View {
         isLoading = true
         loadingProgress = nil
         errorMessage = nil
+        loadFailed = false
         segments = []
         routeMetadata = []
 
@@ -1539,6 +1551,7 @@ struct TravelMapView: View {
         var allSegments: [TravelMappingAPI.MapSegment] = []
         var allRoutes: [TravelMappingAPI.RouteMetadata] = []
         var completed = 0
+        var succeeded = 0
         let batchSize = 6
 
         for batchStart in stride(from: 0, to: regionsToLoad.count, by: batchSize) {
@@ -1566,6 +1579,7 @@ struct TravelMapView: View {
 
                 for await result in group {
                     if let result {
+                        succeeded += 1
                         if clinchedOnly {
                             allSegments.append(contentsOf: result.segments.filter(\.isClinched))
                         } else {
@@ -1589,6 +1603,16 @@ struct TravelMapView: View {
         }
 
         guard !Task.isCancelled, generation == loadGeneration else { return }
+        // Every region failed (offline, TM down): say so and retry later instead of
+        // marking an empty map as loaded. Offline errors don't reach Sentry issues.
+        if total > 0 && succeeded == 0 {
+            loadingProgress = nil
+            isLoading = false
+            loadFailed = true
+            errorMessage = "Couldn't load map data."
+            SentrySDK.logger.warn("Traveler map load got no regions", attributes: ["regions": total])
+            return
+        }
         segments = allSegments
         routeMetadata = allRoutes
 
@@ -1630,6 +1654,7 @@ struct TravelMapView: View {
 
         loadingProgress = nil
         isLoading = false
+        loadFailed = false
         mapDataLoaded = true
         SentrySDK.reportFullyDisplayed()
     }
@@ -1752,14 +1777,16 @@ fileprivate struct TravelMapCanvas: UIViewRepresentable {
         // Only compass and scale; the screen has its own zoom and location buttons
         mapView.showsCompass = true
         mapView.showsScale = true
-        let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleTap))
-        tap.delegate = context.coordinator
-        mapView.addGestureRecognizer(tap)
         // Observers only, alongside the map's own gestures: they stop automatic framing
         let panObserver = UIPanGestureRecognizer()
         panObserver.allowedScrollTypesMask = .all
         let doubleTapObserver = UITapGestureRecognizer()
         doubleTapObserver.numberOfTapsRequired = 2
+        let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleTap))
+        tap.delegate = context.coordinator
+        // A double-tap zoom near a line shouldn't also open that segment on its first tap
+        tap.require(toFail: doubleTapObserver)
+        mapView.addGestureRecognizer(tap)
         let observers: [UIGestureRecognizer] = [panObserver, UIPinchGestureRecognizer(), UIRotationGestureRecognizer(), doubleTapObserver]
         for observer in observers {
             observer.addTarget(context.coordinator, action: #selector(Coordinator.userMovedCamera))

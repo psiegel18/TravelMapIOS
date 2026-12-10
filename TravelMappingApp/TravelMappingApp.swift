@@ -199,7 +199,10 @@ struct TravelMappingApp: App {
                            let value = exception.value,
                            ["Code=-999", "Code=-1001", "Code=-1005", "Code=-1009", "Code=-1003",
                             "Code=-1004", "Code=-1018", "Code=-1020"].contains(where: value.contains) {
-                            return nil
+                            // Except a DNS failure on a TM host: that's what a broken host
+                            // move looks like (rail moved to rail.travelmapping.net in 1.5)
+                            let tmHostDNS = value.contains("Code=-1003") && value.contains("travelmapping.net")
+                            if !tmHostDNS { return nil }
                         }
                         // Core Location: user denied permission (1), transient location unknown (0),
                         // or region-monitoring denied (4). All user-driven or transient, not bugs.
