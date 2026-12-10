@@ -6,15 +6,21 @@ import Sentry
 /// These return pre-processed coordinate data from the site's database.
 actor TravelMappingAPI {
     static let shared = TravelMappingAPI(baseURL: "https://travelmapping.net", dbName: "TravelMapping")
-    static let rail = TravelMappingAPI(baseURL: "https://tmrail.teresco.org", dbName: "TravelMappingRail")
+    // Rail moved from tmrail.teresco.org (now a 301 to here). Its cache keys get a new
+    // namespace: while the app still used the old host, the redirect turned every POST
+    // into a param-less GET whose salvaged JSON (all routes, nothing clinched) was cached
+    // for up to 24 h — those entries must not be served after the fix.
+    static let rail = TravelMappingAPI(baseURL: "https://rail.travelmapping.net", dbName: "TravelMappingRail", cacheNamespace: "TravelMappingRail2")
 
     private let baseURL: String
     private let dbName: String
+    private let cacheNamespace: String
     private let session: URLSession
 
-    init(baseURL: String, dbName: String) {
+    init(baseURL: String, dbName: String, cacheNamespace: String? = nil) {
         self.baseURL = baseURL
         self.dbName = dbName
+        self.cacheNamespace = cacheNamespace ?? dbName
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 120
         self.session = URLSession(configuration: config)
@@ -314,7 +320,7 @@ actor TravelMappingAPI {
 
     private func post(endpoint: String, params: [String: Any], cacheTTL: TimeInterval? = nil) async throws -> Data {
         // Check cache (include dbName to distinguish road vs rail APIs)
-        let cacheKey = "tm_\(dbName)_\(endpoint)_\(Self.stableParamsKey(params))"
+        let cacheKey = "tm_\(cacheNamespace)_\(endpoint)_\(Self.stableParamsKey(params))"
         if cacheTTL != nil, let cached = await CacheService.shared.get(key: cacheKey) {
             if cached == Self.negativeCacheSentinel {
                 throw APIError.htmlResponseInsteadOfJSON
@@ -334,7 +340,10 @@ actor TravelMappingAPI {
         let encoded = jsonString.addingPercentEncoding(withAllowedCharacters: Self.formValueAllowed) ?? jsonString
         request.httpBody = "params=\(encoded)".data(using: .utf8)
 
-        let (data, response) = try await session.data(for: request)
+        // A host move answers with a 301, and URLSession follows that by re-sending a
+        // POST as a body-less GET: the PHP then runs with no params (no clause, no
+        // traveler) and returns plausible but wrong data. Keep the POST and its body.
+        let (data, response) = try await session.data(for: request, delegate: KeepPOSTOnRedirect(original: request))
 
         // Validate HTTP status
         if let httpResponse = response as? HTTPURLResponse, httpResponse.statusCode != 200 {
@@ -372,6 +381,12 @@ actor TravelMappingAPI {
     /// If an HTML-prefixed body contains a JSON object after the noise, return just the
     /// JSON portion (validated via JSONSerialization); nil if nothing salvageable.
     private static func salvageJSON(from data: Data) -> Data? {
+        // The server never received our params (see KeepPOSTOnRedirect): the JSON after
+        // the warnings answers a different question, so it must not be used or cached.
+        if let text = String(data: data.prefix(4096), encoding: .utf8),
+           text.contains("Undefined array key \"params\"") {
+            return nil
+        }
         guard let braceIndex = data.firstIndex(of: 0x7B) else { return nil } // '{'
         let candidate = Data(data[braceIndex...])
         guard (try? JSONSerialization.jsonObject(with: candidate)) != nil else { return nil }
@@ -415,7 +430,7 @@ actor TravelMappingAPI {
     }
 
     private func get(endpoint: String, cacheTTL: TimeInterval? = nil) async throws -> Data {
-        let cacheKey = "tm_\(dbName)_GET_\(endpoint)"
+        let cacheKey = "tm_\(cacheNamespace)_GET_\(endpoint)"
         if cacheTTL != nil, let cached = await CacheService.shared.get(key: cacheKey) {
             if cached == Self.negativeCacheSentinel {
                 throw APIError.htmlResponseInsteadOfJSON
@@ -521,5 +536,27 @@ extension TravelMappingAPI.RouteMetadata {
         case "TMyellow": return "#CCCC00"
         default: return "#0000FF"
         }
+    }
+}
+
+/// Per-task delegate for `TravelMappingAPI.post`: follows a redirect with the original
+/// method, headers and body instead of URLSession's default POST → GET downgrade.
+private final class KeepPOSTOnRedirect: NSObject, URLSessionTaskDelegate {
+    private let original: URLRequest
+
+    init(original: URLRequest) {
+        self.original = original
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest) async -> URLRequest? {
+        // Only TM's own hosts over https, and not a 303 (which means "now GET this")
+        guard let url = request.url, url.scheme == "https",
+              let host = url.host?.lowercased(), host == "travelmapping.net" || host.hasSuffix(".travelmapping.net"),
+              response.statusCode != 303 else { return request }
+        var redirected = original
+        redirected.url = url
+        return redirected
     }
 }

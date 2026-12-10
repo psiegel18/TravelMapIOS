@@ -1,5 +1,6 @@
 import SwiftUI
 import CoreLocation
+import MapKit
 import Sentry
 
 struct RoadTripListView: View {
@@ -526,6 +527,8 @@ struct TripSummary: Sendable {
     let distanceMeters: Double
     /// Track shape in a unit square (aspect kept, y down), at most ~80 points
     let shape: [CGPoint]
+    /// The same samples as `shape`, as coordinates (for the map thumbnail)
+    let coordinates: [CLLocationCoordinate2D]
     let pointCount: Int
 
     init(points: [GPSPoint]) {
@@ -538,9 +541,10 @@ struct TripSummary: Sendable {
         }
         distanceMeters = total
 
-        guard coords.count > 1 else { shape = []; return }
+        guard coords.count > 1 else { shape = []; coordinates = []; return }
         let stride = max(1, coords.count / 80)
         let sampled = Swift.stride(from: 0, to: coords.count, by: stride).map { coords[$0] } + [coords[coords.count - 1]]
+        coordinates = sampled
         let lats = sampled.map(\.latitude), lngs = sampled.map(\.longitude)
         let cosLat = cos(((lats.min()! + lats.max()!) / 2) * .pi / 180)
         let width = (lngs.max()! - lngs.min()!) * cosLat
@@ -583,6 +587,144 @@ struct RouteShapeThumbnail: View {
     }
 }
 
+/// The trip's track over a real map tile, so the list shows *where* each drive was.
+/// Falls back to the plain outline until the snapshot is ready (or with no network).
+struct TripMapThumbnail: View {
+    let tripID: UUID
+    let summary: TripSummary?
+    let color: Color
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.displayScale) private var displayScale
+    @State private var image: UIImage?
+
+    var body: some View {
+        ZStack {
+            // Cache first: after a light/dark switch the new-style tile may already be there
+            if let image = TripThumbnailCache.shared.cached(key: cacheKey) ?? image {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .accessibilityHidden(true)
+            } else {
+                RouteShapeThumbnail(shape: summary?.shape ?? [], color: color)
+            }
+        }
+        .task(id: cacheKey) {
+            guard let summary, summary.coordinates.count > 1 else { image = nil; return }
+            image = await TripThumbnailCache.shared.thumbnail(
+                key: cacheKey, coordinates: summary.coordinates,
+                color: UIColor(color), dark: colorScheme == .dark, scale: displayScale)
+        }
+    }
+
+    private var cacheKey: String {
+        "\(tripID.uuidString)-\(summary?.pointCount ?? 0)-\(colorScheme == .dark ? "d" : "l")-v1"
+    }
+}
+
+/// Renders trip thumbnails with MKMapSnapshotter, a few at a time, cached in memory and
+/// on disk (Caches/TripThumbnails) so a trip is snapshotted once, not on every scroll.
+actor TripThumbnailCache {
+    static let shared = TripThumbnailCache()
+
+    // NSCache is thread-safe: cards read it synchronously so a scrolled-back card
+    // doesn't flash the outline while waiting behind disk work on the actor
+    private nonisolated(unsafe) let memory = NSCache<NSString, UIImage>()
+    private let directory: URL
+    private var running = 0
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    init() {
+        directory = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("TripThumbnails", isDirectory: true)
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    }
+
+    nonisolated func cached(key: String) -> UIImage? {
+        memory.object(forKey: key as NSString)
+    }
+
+    func thumbnail(key: String, coordinates: [CLLocationCoordinate2D], color: UIColor,
+                   dark: Bool, scale: CGFloat) async -> UIImage? {
+        if let hit = memory.object(forKey: key as NSString) { return hit }
+        let file = directory.appendingPathComponent(key + ".png")
+        if let data = try? Data(contentsOf: file), let image = UIImage(data: data, scale: scale) {
+            memory.setObject(image, forKey: key as NSString)
+            return image
+        }
+
+        await acquire()
+        defer { release() }
+        guard !Task.isCancelled,
+              let image = await Self.render(coordinates: coordinates, color: color, dark: dark, scale: scale)
+        else { return nil }
+        memory.setObject(image, forKey: key as NSString)
+        if let data = image.pngData() { try? data.write(to: file, options: .atomic) }
+        return image
+    }
+
+    // At most 3 snapshots at once — a long trip list would otherwise start dozens
+    private func acquire() async {
+        if running < 3 { running += 1; return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+
+    private func release() {
+        if waiters.isEmpty { running -= 1 } else { waiters.removeFirst().resume() }
+    }
+
+    private static func render(coordinates: [CLLocationCoordinate2D], color: UIColor,
+                               dark: Bool, scale: CGFloat) async -> UIImage? {
+        let lats = coordinates.map(\.latitude), lngs = coordinates.map(\.longitude)
+        guard let minLat = lats.min(), let maxLat = lats.max(),
+              let minLng = lngs.min(), let maxLng = lngs.max() else { return nil }
+        let center = CLLocationCoordinate2D(latitude: (minLat + maxLat) / 2, longitude: (minLng + maxLng) / 2)
+        let cosLat = max(0.1, cos(center.latitude * .pi / 180))
+        // Square region around the track with room for the line caps (min ~1 km)
+        let side = max(maxLat - minLat, (maxLng - minLng) * cosLat, 0.01) * 1.45
+        let options = MKMapSnapshotter.Options()
+        options.region = MKCoordinateRegion(center: center,
+                                            span: MKCoordinateSpan(latitudeDelta: side, longitudeDelta: side / cosLat))
+        options.size = CGSize(width: 64, height: 64)
+        options.scale = scale
+        options.pointOfInterestFilter = .excludingAll
+        options.showsBuildings = false
+        options.traitCollection = UITraitCollection(userInterfaceStyle: dark ? .dark : .light)
+
+        guard let snapshot = try? await MKMapSnapshotter(options: options).start() else { return nil }
+        // Theme colors are dynamic; resolve for the tile's style, not this thread's traits
+        let color = color.resolvedColor(with: options.traitCollection)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = scale
+        return UIGraphicsImageRenderer(size: options.size, format: format).image { ctx in
+            snapshot.image.draw(at: .zero)
+            let points = coordinates.map { snapshot.point(for: $0) }
+            let path = UIBezierPath()
+            path.move(to: points[0])
+            points.dropFirst().forEach { path.addLine(to: $0) }
+            path.lineCapStyle = .round
+            path.lineJoinStyle = .round
+            // Halo keeps the line readable over busy streets
+            (dark ? UIColor.black : UIColor.white).withAlphaComponent(0.85).setStroke()
+            path.lineWidth = 5
+            path.stroke()
+            color.setStroke()
+            path.lineWidth = 2.5
+            path.stroke()
+            // Start dot, ringed finish (same as the outline thumbnail)
+            color.setFill()
+            UIBezierPath(ovalIn: CGRect(x: points[0].x - 3, y: points[0].y - 3, width: 6, height: 6)).fill()
+            let end = points[points.count - 1]
+            let ring = UIBezierPath(ovalIn: CGRect(x: end.x - 3.5, y: end.y - 3.5, width: 7, height: 7))
+            UIColor.white.setFill()
+            ring.fill()
+            ring.lineWidth = 2
+            ring.stroke()
+        }
+    }
+}
+
 struct TripCard: View {
     let trip: RoadTrip
     let summary: TripSummary?
@@ -593,7 +735,7 @@ struct TripCard: View {
 
     var body: some View {
         HStack(spacing: 14) {
-            RouteShapeThumbnail(shape: summary?.shape ?? [], color: isRail ? TMDesign.rail : TMDesign.accent)
+            TripMapThumbnail(tripID: trip.id, summary: summary, color: isRail ? TMDesign.rail : TMDesign.accent)
                 .frame(width: 64, height: 64)
                 .overlay(alignment: .topLeading) {
                     if summary?.shape.isEmpty ?? true {
@@ -615,6 +757,12 @@ struct TripCard: View {
                     .foregroundStyle(TMDesign.secondaryText)
                     .lineLimit(1)
                     .minimumScaleFactor(0.85)
+                if let routesLine {
+                    Text(routesLine)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.primary.opacity(0.85))
+                        .lineLimit(1)
+                }
                 HStack(spacing: 6) {
                     if !trip.matchedSegments.isEmpty {
                         TMChip(text: "\(trip.matchedSegments.count.formatted()) segment\(trip.matchedSegments.count == 1 ? "" : "s")",
@@ -636,6 +784,30 @@ struct TripCard: View {
         .background(TMDesign.cardBG, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         .accessibilityElement(children: .combine)
+    }
+
+    /// "FL · I-95, US 1, FL 826 +2": where the trip went, so same-day trips with default
+    /// names tell apart. Regions in order of travel; routes by how much of the trip they took.
+    private var routesLine: String? {
+        let segments = trip.matchedSegments.filter { !$0.routeName.isEmpty }
+        guard !segments.isEmpty else { return nil }
+        var regions: [String] = []
+        for seg in segments.sorted(by: { $0.entryTime < $1.entryTime }) where !regions.contains(seg.region) {
+            regions.append(seg.region)
+        }
+        var counts: [String: Int] = [:]
+        var firstSeen: [String: Date] = [:]
+        for seg in segments {
+            counts[seg.routeName, default: 0] += 1
+            firstSeen[seg.routeName] = min(firstSeen[seg.routeName] ?? seg.entryTime, seg.entryTime)
+        }
+        let routes = counts.keys.sorted {
+            counts[$0]! != counts[$1]! ? counts[$0]! > counts[$1]! : firstSeen[$0]! < firstSeen[$1]!
+        }
+        let shown = routes.prefix(3).joined(separator: ", ")
+        let more = routes.count > 3 ? " +\(routes.count - 3)" : ""
+        let regionText = regions.count > 3 ? regions.prefix(3).joined(separator: "·") + "…" : regions.joined(separator: "·")
+        return "\(regionText) · \(shown)\(more)"
     }
 
     private var metadataLine: String {
