@@ -112,7 +112,7 @@ struct TravelMappingApp: App {
             options.enableCaptureFailedRequests = true
             // Trace headers only go to our own data sources — never to AI providers or
             // other third parties the user's requests reach.
-            options.tracePropagationTargets = ["travelmapping.net", "tmrail.teresco.org"]
+            options.tracePropagationTargets = ["travelmapping.net", "rail.travelmapping.net"]
 
 
             // -- Session Replay (unmasked except views marked .sentryReplayMask()) --
@@ -190,11 +190,20 @@ struct TravelMappingApp: App {
                     for exception in exceptions {
                         // NSURLError noise we don't want pinged for: -999 cancelled (user
                         // navigated away mid-request), -1001 timeout, -1005 connection
-                        // lost. All transient network conditions, not app bugs.
+                        // lost, and no usable network at all: -1009 offline, -1003 DNS
+                        // failed, -1004 can't connect, -1018 roaming off, -1020 cellular
+                        // data not allowed (TRAVELMAPPING-13, -24). All transient network
+                        // conditions, not app bugs. Trip segment downloads still leave a
+                        // breadcrumb and a structured log (TripRecordingService).
                         if exception.type == "NSURLErrorDomain",
                            let value = exception.value,
-                           ["Code=-999", "Code=-1001", "Code=-1005"].contains(where: value.contains) {
-                            return nil
+                           ["Code=-999", "Code=-1001", "Code=-1005", "Code=-1009", "Code=-1003",
+                            "Code=-1004", "Code=-1018", "Code=-1020"].contains(where: value.contains) {
+                            // Except a DNS failure on the rail host, which moved to
+                            // rail.travelmapping.net in 1.5: a broken move would look like this.
+                            // (Main-host -1003s are users' broken Wi-Fi DNS, TRAVELMAPPING-24.)
+                            let tmHostDNS = value.contains("Code=-1003") && value.contains("rail.travelmapping.net")
+                            if !tmHostDNS { return nil }
                         }
                         // Core Location: user denied permission (1), transient location unknown (0),
                         // or region-monitoring denied (4). All user-driven or transient, not bugs.

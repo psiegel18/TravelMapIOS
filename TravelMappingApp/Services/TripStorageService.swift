@@ -585,7 +585,7 @@ enum ListCheckup {
     }
 
     static func logURL(username: String, category: RouteCategory) -> URL {
-        let host = category == .rail ? "https://tmrail.teresco.org" : "https://travelmapping.net"
+        let host = category == .rail ? "https://rail.travelmapping.net" : "https://travelmapping.net"
         return URL(string: "\(host)/logs/users/\(username).log")!
     }
 
