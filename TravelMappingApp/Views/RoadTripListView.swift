@@ -599,7 +599,8 @@ struct TripMapThumbnail: View {
 
     var body: some View {
         ZStack {
-            if let image = image ?? TripThumbnailCache.shared.cached(key: cacheKey) {
+            // Cache first: after a light/dark switch the new-style tile may already be there
+            if let image = TripThumbnailCache.shared.cached(key: cacheKey) ?? image {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFill()

@@ -300,14 +300,18 @@ private struct SmallTripView: View {
 
     /// `currentRoad` is "FL I-95 · 12B → 13" while matching; anything without the
     /// separator is a status ("Paused (stationary)", "Resumed tracking", older builds)
+    /// The final update ("Trip ended") keeps isPaused false; treat it as stopped
+    private var isStopped: Bool { state.isPaused || state.currentRoad == "Trip ended" }
+
     private var route: (name: String, detail: String)? {
-        guard !state.isPaused else { return nil }
+        guard !isStopped else { return nil }
         let parts = state.currentRoad.components(separatedBy: " · ")
         guard parts.count > 1 else { return nil }
         return (parts[0], parts.dropFirst().joined(separator: " · "))
     }
 
     private var status: String {
+        if state.currentRoad == "Trip ended" { return "Trip ended" }
         if state.isPaused { return "Trip paused" }
         return state.currentRoad.isEmpty ? "Finding your route…" : state.currentRoad
     }
@@ -316,11 +320,15 @@ private struct SmallTripView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 6) {
-                IslandPulseDot(isPaused: state.isPaused)
-                if state.isPaused {
-                    Text("Paused")
-                        .font(.system(size: 16, weight: .heavy))
+                IslandPulseDot(isPaused: isStopped)
+                if isStopped {
+                    // Frozen time when stopped; row 2 says why
+                    Text(Duration.seconds(state.elapsedTime).formatted(.time(pattern: .hourMinuteSecond)))
+                        .font(.system(size: 16, weight: .heavy, design: .monospaced))
+                        .monospacedDigit()
                         .foregroundStyle(LAPalette.amber)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
                 } else {
                     Text(timerAnchor, style: .timer)
                         .font(.system(size: 16, weight: .heavy, design: .monospaced))
@@ -337,7 +345,7 @@ private struct SmallTripView: View {
             }
 
             Text(route?.name ?? status)
-                .font(.system(size: route == nil ? 14 : 16, weight: route == nil ? .semibold : .bold))
+                .font(.system(size: 16, weight: route == nil ? .semibold : .bold))
                 .foregroundStyle(route == nil ? LAPalette.gray : LAPalette.green)
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
@@ -348,6 +356,7 @@ private struct SmallTripView: View {
                         .foregroundStyle(LAPalette.gray)
                         .lineLimit(1)
                         .layoutPriority(-1)
+                        .accessibilityLabel(detail.replacingOccurrences(of: " → ", with: " to "))
                 }
                 Spacer(minLength: 4)
                 Text("\(state.matchedSegments.formatted()) segment\(state.matchedSegments == 1 ? "" : "s")")
