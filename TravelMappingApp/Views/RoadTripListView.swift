@@ -599,7 +599,7 @@ struct TripMapThumbnail: View {
 
     var body: some View {
         ZStack {
-            if let image {
+            if let image = image ?? TripThumbnailCache.shared.cached(key: cacheKey) {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFill()
@@ -627,7 +627,9 @@ struct TripMapThumbnail: View {
 actor TripThumbnailCache {
     static let shared = TripThumbnailCache()
 
-    private let memory = NSCache<NSString, UIImage>()
+    // NSCache is thread-safe: cards read it synchronously so a scrolled-back card
+    // doesn't flash the outline while waiting behind disk work on the actor
+    private nonisolated(unsafe) let memory = NSCache<NSString, UIImage>()
     private let directory: URL
     private var running = 0
     private var waiters: [CheckedContinuation<Void, Never>] = []
@@ -636,6 +638,10 @@ actor TripThumbnailCache {
         directory = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("TripThumbnails", isDirectory: true)
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    }
+
+    nonisolated func cached(key: String) -> UIImage? {
+        memory.object(forKey: key as NSString)
     }
 
     func thumbnail(key: String, coordinates: [CLLocationCoordinate2D], color: UIColor,
@@ -686,6 +692,8 @@ actor TripThumbnailCache {
         options.traitCollection = UITraitCollection(userInterfaceStyle: dark ? .dark : .light)
 
         guard let snapshot = try? await MKMapSnapshotter(options: options).start() else { return nil }
+        // Theme colors are dynamic; resolve for the tile's style, not this thread's traits
+        let color = color.resolvedColor(with: options.traitCollection)
         let format = UIGraphicsImageRendererFormat()
         format.scale = scale
         return UIGraphicsImageRenderer(size: options.size, format: format).image { ctx in

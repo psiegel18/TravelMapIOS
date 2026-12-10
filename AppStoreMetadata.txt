@@ -51,7 +51,7 @@ New to Travel Mapping? The app includes a Get Started guide to help you create y
 
 SUPPORTED REGIONS
 
-Travel Mapping covers highway systems across North America, Europe, Asia, South America, Africa, and Oceania — with nearly 400 regions across 147 countries. Rail and transit networks are also tracked via the companion tmrail.teresco.org database.
+Travel Mapping covers highway systems across North America, Europe, Asia, South America, Africa, and Oceania — with nearly 400 regions across 147 countries. Rail and transit networks are also tracked via the companion rail.travelmapping.net database.
 
 OPEN SOURCE & COMMUNITY
 
@@ -75,7 +75,7 @@ No account creation is required. To test with an existing user's data, enter any
 
 The app loads travel data from two public APIs:
 - Roads: https://travelmapping.net (TravelMapping database)
-- Rail: https://tmrail.teresco.org (TravelMappingRail database)
+- Rail: https://rail.travelmapping.net (TravelMappingRail database)
 
 KEY FEATURES TO TEST
 

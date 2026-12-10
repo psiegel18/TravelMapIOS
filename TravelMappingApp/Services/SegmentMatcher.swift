@@ -152,6 +152,11 @@ class SegmentMatcher {
         )
     }
 
+    /// "FL I-95" for "fl.i095", once the route's metadata has been fetched
+    func listName(forRoot root: String) -> String? {
+        rootToListName[root]
+    }
+
     /// Update the segment cache with new data from the API. `routes` supplies the
     /// root → listName mapping (e.g. "fl.i095" → "FL I-95") that MatchedSegment and
     /// the .list export need — segments alone only carry the root.

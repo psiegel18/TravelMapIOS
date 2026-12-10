@@ -298,24 +298,32 @@ private struct SmallTripView: View {
     let state: RoadTripAttributes.ContentState
     let timerAnchor: Date
 
-    /// `currentRoad` is "FL I-95 · 12B → 13" (older builds: any free text)
-    private var route: (name: String, detail: String?)? {
-        guard !state.isPaused, !state.currentRoad.isEmpty else { return nil }
+    /// `currentRoad` is "FL I-95 · 12B → 13" while matching; anything without the
+    /// separator is a status ("Paused (stationary)", "Resumed tracking", older builds)
+    private var route: (name: String, detail: String)? {
+        guard !state.isPaused else { return nil }
         let parts = state.currentRoad.components(separatedBy: " · ")
-        return (parts[0], parts.count > 1 ? parts.dropFirst().joined(separator: " · ") : nil)
+        guard parts.count > 1 else { return nil }
+        return (parts[0], parts.dropFirst().joined(separator: " · "))
     }
 
+    private var status: String {
+        if state.isPaused { return "Trip paused" }
+        return state.currentRoad.isEmpty ? "Finding your route…" : state.currentRoad
+    }
+
+    // Three rows: fits the Watch Smart Stack (~70 pt) as well as CarPlay
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 6) {
                 IslandPulseDot(isPaused: state.isPaused)
                 if state.isPaused {
                     Text("Paused")
-                        .font(.system(size: 17, weight: .heavy))
+                        .font(.system(size: 16, weight: .heavy))
                         .foregroundStyle(LAPalette.amber)
                 } else {
                     Text(timerAnchor, style: .timer)
-                        .font(.system(size: 17, weight: .heavy, design: .monospaced))
+                        .font(.system(size: 16, weight: .heavy, design: .monospaced))
                         .monospacedDigit()
                         .lineLimit(1)
                         .minimumScaleFactor(0.7)
@@ -328,30 +336,26 @@ private struct SmallTripView: View {
                     .lineLimit(1)
             }
 
-            if let route {
-                Text(route.name)
-                    .font(.system(size: 17, weight: .bold))
-                    .foregroundStyle(LAPalette.green)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.75)
-                if let detail = route.detail {
+            Text(route?.name ?? status)
+                .font(.system(size: route == nil ? 14 : 16, weight: route == nil ? .semibold : .bold))
+                .foregroundStyle(route == nil ? LAPalette.gray : LAPalette.green)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+
+            HStack(spacing: 6) {
+                if let detail = route?.detail {
                     Text(detail)
-                        .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(LAPalette.gray)
                         .lineLimit(1)
+                        .layoutPriority(-1)
                 }
-            } else {
-                Text(state.isPaused ? "Trip paused" : "Finding your route…")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(LAPalette.gray)
+                Spacer(minLength: 4)
+                Text("\(state.matchedSegments.formatted()) segment\(state.matchedSegments == 1 ? "" : "s")")
+                    .monospacedDigit()
+                    .foregroundStyle(.white.opacity(0.85))
                     .lineLimit(1)
             }
-
-            Text("\(state.matchedSegments.formatted()) segment\(state.matchedSegments == 1 ? "" : "s") matched")
-                .font(.system(size: 12, weight: .semibold))
-                .monospacedDigit()
-                .foregroundStyle(.white.opacity(0.85))
-                .lineLimit(1)
+            .font(.system(size: 12, weight: .semibold))
         }
         .foregroundStyle(.white)
         .padding(.horizontal, 4)

@@ -578,7 +578,9 @@ extension TripRecordingService: CLLocationManagerDelegate {
                 if let matched = segmentMatcher.processPoint(gpsPoint) {
                     // "FL I-95 · 12B → 13": the list name readers know (not the "fl.i095" root);
                     // the Live Activity splits on " · " to show the route above the waypoints
-                    let listName = segmentMatcher.matchedSegments.last(where: { $0.root == matched.root })?.listName ?? matched.root
+                    // (the matcher's root → list name map: matchedSegments only gains the
+                    // current segment once it's left)
+                    let listName = segmentMatcher.listName(forRoot: matched.root) ?? matched.root
                     currentSegmentName = "\(listName) · \(matched.startName) → \(matched.endName)"
                     matchedCount = segmentMatcher.matchedSegments.count
                     matchedCoordinates = segmentMatcher.matchedSegmentCoordinates

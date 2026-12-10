@@ -551,7 +551,10 @@ private final class KeepPOSTOnRedirect: NSObject, URLSessionTaskDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask,
                     willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest) async -> URLRequest? {
-        guard let url = request.url else { return request }
+        // Only TM's own hosts over https, and not a 303 (which means "now GET this")
+        guard let url = request.url, url.scheme == "https",
+              let host = url.host, host == "travelmapping.net" || host.hasSuffix(".travelmapping.net"),
+              response.statusCode != 303 else { return request }
         var redirected = original
         redirected.url = url
         return redirected
