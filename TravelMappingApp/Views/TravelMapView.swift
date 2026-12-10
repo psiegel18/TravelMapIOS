@@ -1535,8 +1535,7 @@ struct TravelMapView: View {
             let profile = await dataService.loadUserProfile(username: username)
             guard !Task.isCancelled, generation == loadGeneration else { return }
             guard let profile else {
-                errorMessage = "Could not load profile"
-                isLoading = false
+                showLoadFailure("Could not load profile.")
                 return
             }
             regionsToLoad = Array(profile.allRegions).sorted()
@@ -1606,10 +1605,7 @@ struct TravelMapView: View {
         // Every region failed (offline, TM down): say so and retry later instead of
         // marking an empty map as loaded. Offline errors don't reach Sentry issues.
         if total > 0 && succeeded == 0 {
-            loadingProgress = nil
-            isLoading = false
-            loadFailed = true
-            errorMessage = "Couldn't load map data."
+            showLoadFailure("Couldn't load map data.")
             SentrySDK.logger.warn("Traveler map load got no regions", attributes: ["regions": total])
             return
         }
@@ -1657,6 +1653,22 @@ struct TravelMapView: View {
         loadFailed = false
         mapDataLoaded = true
         SentrySDK.reportFullyDisplayed()
+    }
+
+    /// A load that got nothing: clear whatever an earlier load drew (it belongs to other
+    /// regions), and leave the map unloaded so reappearing or tapping the error retries
+    private func showLoadFailure(_ message: String) {
+        segments = []
+        routeMetadata = []
+        railSegments = []
+        railMetadata = []
+        rebuildPolylines()
+        loadedRegionsBinding = []
+        loadingProgress = nil
+        isLoading = false
+        mapDataLoaded = false
+        loadFailed = true
+        errorMessage = message
     }
 
     /// Zoom the map to fit the currently loaded clinched segments
