@@ -58,6 +58,7 @@ actor CacheService {
 
     /// Store data with optional custom TTL.
     private var reportedOutOfSpace = false
+    private var reportedNoPermission = false
 
     func set(key: String, data: Data, ttl: TimeInterval? = nil) {
         let fileURL = cacheDir.appendingPathComponent(fileName(for: key))
@@ -81,6 +82,28 @@ actor CacheService {
             if !reportedOutOfSpace {
                 reportedOutOfSpace = true
                 SentrySDK.logger.warn("Cache write skipped: device out of storage", attributes: ["data_bytes": data.count])
+            }
+        } catch CocoaError.fileWriteNoPermission {
+            // EPERM on our own Caches file (TRAVELMAPPING-1H: one device, repeatedly). The
+            // existing file is what's refused, so replace it; if that fails too, it's the
+            // device's state, not a bug: refetching costs nothing, so note it once.
+            try? FileManager.default.removeItem(at: fileURL)
+            try? FileManager.default.removeItem(at: metaURL)
+            do {
+                try data.write(to: fileURL, options: .atomic)
+                try JSONEncoder().encode(meta).write(to: metaURL, options: .atomic)
+                if !reportedNoPermission {
+                    reportedNoPermission = true
+                    SentrySDK.logger.info("Cache write recovered after no-permission error")
+                }
+            } catch {
+                try? FileManager.default.removeItem(at: fileURL)
+                if !reportedNoPermission {
+                    reportedNoPermission = true
+                    let ns = error as NSError
+                    SentrySDK.logger.warn("Cache write skipped after no-permission retry",
+                                          attributes: ["data_bytes": data.count, "retry_error": "\(ns.domain) \(ns.code)"])
+                }
             }
         } catch {
             SentrySDK.capture(error: error) { scope in
