@@ -21,7 +21,7 @@ Travel Mapping is an iOS app for browsing and tracking road and rail travel data
 ### Network Requests
 The app fetches publicly available data from:
 - **travelmapping.net** — route data, map segments, traveler statistics
-- **tmrail.teresco.org** — rail route data
+- **rail.travelmapping.net** — rail route data
 - **github.com/TravelMapping/UserData** — user travel list files
 
 No personal information is transmitted. The app does not have user accounts or login.

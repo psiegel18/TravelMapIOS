@@ -538,7 +538,7 @@ struct AboutSettingsView: View {
                             showSentryTestAlert = true
                         }
                     }
-                LabeledContent("Data Source", value: "travelmapping.net + tmrail.teresco.org")
+                LabeledContent("Data Source", value: "travelmapping.net + rail.travelmapping.net")
                 LabeledContent("User Data", value: "GitHub API")
                 NavigationLink {
                     PrivacyPolicyView()
@@ -567,7 +567,7 @@ struct AboutSettingsView: View {
                 Link(destination: URL(string: "https://travelmapping.net")!) {
                     Label("Travel Mapping (Roads)", systemImage: "car.fill")
                 }
-                Link(destination: URL(string: "https://tmrail.teresco.org")!) {
+                Link(destination: URL(string: "https://rail.travelmapping.net")!) {
                     Label("Travel Mapping (Rail)", systemImage: "tram.fill")
                 }
                 Link(destination: URL(string: "https://github.com/TravelMapping/UserData")!) {
@@ -962,7 +962,7 @@ struct PrivacyPolicyView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     serviceRow("travelmapping.net", desc: "Route data, statistics & your nightly update log")
-                    serviceRow("tmrail.teresco.org", desc: "Rail route data & your nightly update log")
+                    serviceRow("rail.travelmapping.net", desc: "Rail route data & your nightly update log")
                     serviceRow("GitHub", desc: "User travel list files & usernames")
                     serviceRow("Apple Maps", desc: "Route Planner directions & address suggestions")
                     Text("No personal information is sent to the developer. The app has no accounts of its own. GitHub and AI providers are contacted only if you turn on the optional features below.")

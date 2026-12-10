@@ -112,7 +112,7 @@ struct TravelMappingApp: App {
             options.enableCaptureFailedRequests = true
             // Trace headers only go to our own data sources — never to AI providers or
             // other third parties the user's requests reach.
-            options.tracePropagationTargets = ["travelmapping.net", "tmrail.teresco.org"]
+            options.tracePropagationTargets = ["travelmapping.net", "rail.travelmapping.net"]
 
 
             // -- Session Replay (unmasked except views marked .sentryReplayMask()) --

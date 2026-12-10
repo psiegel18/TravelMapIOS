@@ -235,98 +235,208 @@ private struct LockScreenTripView: View {
 
 // MARK: - Widget
 
+/// Live-timer anchor derived from the trip's *active* elapsed time. Anchoring to
+/// attributes.startDate would keep counting through pauses; this re-anchors on
+/// every content update so paused stretches are excluded.
+private func timerAnchor(_ state: RoadTripAttributes.ContentState) -> Date {
+    Date(timeIntervalSinceNow: -state.elapsedTime)
+}
+
 struct RoadTripLiveActivity: Widget {
-    /// Live-timer anchor derived from the trip's *active* elapsed time. Anchoring to
-    /// attributes.startDate would keep counting through pauses; this re-anchors on
-    /// every content update so paused stretches are excluded.
-    private func timerAnchor(_ state: RoadTripAttributes.ContentState) -> Date {
-        Date(timeIntervalSinceNow: -state.elapsedTime)
-    }
-
+    /// iOS 18+ adds the `.small` family, which CarPlay and the Apple Watch Smart Stack use.
+    /// Without it CarPlay showed the compact island views — a wrapped timer and a bare
+    /// segment count with no hint of what it counted. (An opaque result may differ per
+    /// `#available` branch; the bundle builder can't express "below iOS 18".)
     var body: some WidgetConfiguration {
-        ActivityConfiguration(for: RoadTripAttributes.self) { context in
-            // Lock screen banner
-            LockScreenTripView(
-                tripName: context.attributes.tripName,
-                state: context.state,
-                timerAnchor: timerAnchor(context.state)
-            )
-
-        } dynamicIsland: { context in
-            DynamicIsland {
-                // Expanded view
-                DynamicIslandExpandedRegion(.leading) {
-                    HStack(spacing: 5) {
-                        IslandPulseDot(isPaused: context.state.isPaused)
-                        Text(context.attributes.tripName)
-                            .font(.system(size: 14, weight: .bold))
-                            .lineLimit(1)
-                    }
-                }
-
-                DynamicIslandExpandedRegion(.trailing) {
-                    if context.state.isPaused {
-                        Text("Paused")
-                            .font(.system(size: 16, weight: .heavy, design: .monospaced))
-                            .foregroundStyle(LAPalette.amber)
-                    } else {
-                        Text(timerAnchor(context.state), style: .timer)
-                            .font(.system(size: 20, weight: .heavy, design: .monospaced))
-                            .monospacedDigit()
-                            .multilineTextAlignment(.trailing)
-                            .minimumScaleFactor(0.7)
-                            .frame(maxWidth: 88, alignment: .trailing)
-                    }
-                }
-
-                DynamicIslandExpandedRegion(.bottom) {
-                    HStack {
-                        if context.state.isPaused {
-                            Text("Trip paused")
-                                .font(.system(size: 14, weight: .bold))
-                                .foregroundStyle(LAPalette.amber)
-                        } else if !context.state.currentRoad.isEmpty {
-                            Text(context.state.currentRoad)
-                                .font(.system(size: 14, weight: .bold))
-                                .lineLimit(1)
-                        } else {
-                            Text("Recording")
-                                .font(.system(size: 14, weight: .bold))
-                                .foregroundStyle(LAPalette.gray)
-                        }
-                        Spacer()
-                        Text("\(context.state.matchedSegments.formatted()) seg · \(LAUnits.distanceValue(context.state.distanceMeters)) \(LAUnits.distanceAbbrev)")
-                            .font(.system(size: 14, weight: .heavy))
-                            .monospacedDigit()
-                            .foregroundStyle(LAPalette.green)
-                    }
-                }
-
-            } compactLeading: {
-                if context.state.isPaused {
-                    Image(systemName: "pause.fill")
-                        .foregroundStyle(LAPalette.amber)
-                } else {
-                    Text(timerAnchor(context.state), style: .timer)
-                        .font(.system(size: 14, weight: .heavy, design: .monospaced))
-                        .monospacedDigit()
-                        .multilineTextAlignment(.trailing)
-                        .minimumScaleFactor(0.6)
-                        .frame(maxWidth: 58)
-                }
-
-            } compactTrailing: {
-                HStack(spacing: 3) {
-                    IslandPulseDot(isPaused: context.state.isPaused)
-                    Text("\(context.state.matchedSegments.formatted())")
-                        .font(.system(size: 14, weight: .bold))
-                        .monospacedDigit()
-                        .foregroundStyle(LAPalette.green)
-                }
-
-            } minimal: {
-                IslandPulseDot(isPaused: context.state.isPaused)
+        if #available(iOS 18.0, *) {
+            return ActivityConfiguration(for: RoadTripAttributes.self) { context in
+                FamilyAwareTripView(
+                    tripName: context.attributes.tripName,
+                    state: context.state,
+                    timerAnchor: timerAnchor(context.state)
+                )
+            } dynamicIsland: { context in
+                roadTripDynamicIsland(context)
+            }
+            .supplementalActivityFamilies([.small])
+        } else {
+            return ActivityConfiguration(for: RoadTripAttributes.self) { context in
+                LockScreenTripView(
+                    tripName: context.attributes.tripName,
+                    state: context.state,
+                    timerAnchor: timerAnchor(context.state)
+                )
+            } dynamicIsland: { context in
+                roadTripDynamicIsland(context)
             }
         }
+    }
+}
+
+@available(iOS 18.0, *)
+private struct FamilyAwareTripView: View {
+    let tripName: String
+    let state: RoadTripAttributes.ContentState
+    let timerAnchor: Date
+    @Environment(\.activityFamily) private var family
+
+    var body: some View {
+        switch family {
+        case .small:
+            SmallTripView(state: state, timerAnchor: timerAnchor)
+        default:
+            LockScreenTripView(tripName: tripName, state: state, timerAnchor: timerAnchor)
+        }
+    }
+}
+
+// MARK: - Small (CarPlay / Watch Smart Stack)
+
+/// Glanceable while driving: timer and distance, the route being matched in large type,
+/// and what the number counts spelled out.
+private struct SmallTripView: View {
+    let state: RoadTripAttributes.ContentState
+    let timerAnchor: Date
+
+    /// `currentRoad` is "FL I-95 · 12B → 13" (older builds: any free text)
+    private var route: (name: String, detail: String?)? {
+        guard !state.isPaused, !state.currentRoad.isEmpty else { return nil }
+        let parts = state.currentRoad.components(separatedBy: " · ")
+        return (parts[0], parts.count > 1 ? parts.dropFirst().joined(separator: " · ") : nil)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                IslandPulseDot(isPaused: state.isPaused)
+                if state.isPaused {
+                    Text("Paused")
+                        .font(.system(size: 17, weight: .heavy))
+                        .foregroundStyle(LAPalette.amber)
+                } else {
+                    Text(timerAnchor, style: .timer)
+                        .font(.system(size: 17, weight: .heavy, design: .monospaced))
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                }
+                Spacer(minLength: 4)
+                Text("\(LAUnits.distanceValue(state.distanceMeters)) \(LAUnits.distanceAbbrev)")
+                    .font(.system(size: 13, weight: .bold))
+                    .monospacedDigit()
+                    .foregroundStyle(LAPalette.gray)
+                    .lineLimit(1)
+            }
+
+            if let route {
+                Text(route.name)
+                    .font(.system(size: 17, weight: .bold))
+                    .foregroundStyle(LAPalette.green)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                if let detail = route.detail {
+                    Text(detail)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(LAPalette.gray)
+                        .lineLimit(1)
+                }
+            } else {
+                Text(state.isPaused ? "Trip paused" : "Finding your route…")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(LAPalette.gray)
+                    .lineLimit(1)
+            }
+
+            Text("\(state.matchedSegments.formatted()) segment\(state.matchedSegments == 1 ? "" : "s") matched")
+                .font(.system(size: 12, weight: .semibold))
+                .monospacedDigit()
+                .foregroundStyle(.white.opacity(0.85))
+                .lineLimit(1)
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 4)
+        .activityBackgroundTint(.black.opacity(0.8))
+    }
+}
+
+// MARK: - Dynamic Island
+
+private func roadTripDynamicIsland(_ context: ActivityViewContext<RoadTripAttributes>) -> DynamicIsland {
+    DynamicIsland {
+        // Expanded view
+        DynamicIslandExpandedRegion(.leading) {
+            HStack(spacing: 5) {
+                IslandPulseDot(isPaused: context.state.isPaused)
+                Text(context.attributes.tripName)
+                    .font(.system(size: 14, weight: .bold))
+                    .lineLimit(1)
+            }
+        }
+
+        DynamicIslandExpandedRegion(.trailing) {
+            if context.state.isPaused {
+                Text("Paused")
+                    .font(.system(size: 16, weight: .heavy, design: .monospaced))
+                    .foregroundStyle(LAPalette.amber)
+            } else {
+                Text(timerAnchor(context.state), style: .timer)
+                    .font(.system(size: 20, weight: .heavy, design: .monospaced))
+                    .monospacedDigit()
+                    .multilineTextAlignment(.trailing)
+                    .minimumScaleFactor(0.7)
+                    .frame(maxWidth: 88, alignment: .trailing)
+            }
+        }
+
+        DynamicIslandExpandedRegion(.bottom) {
+            HStack {
+                if context.state.isPaused {
+                    Text("Trip paused")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(LAPalette.amber)
+                } else if !context.state.currentRoad.isEmpty {
+                    Text(context.state.currentRoad)
+                        .font(.system(size: 14, weight: .bold))
+                        .lineLimit(1)
+                } else {
+                    Text("Recording")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(LAPalette.gray)
+                }
+                Spacer()
+                Text("\(context.state.matchedSegments.formatted()) seg · \(LAUnits.distanceValue(context.state.distanceMeters)) \(LAUnits.distanceAbbrev)")
+                    .font(.system(size: 14, weight: .heavy))
+                    .monospacedDigit()
+                    .foregroundStyle(LAPalette.green)
+            }
+        }
+
+    } compactLeading: {
+        if context.state.isPaused {
+            Image(systemName: "pause.fill")
+                .foregroundStyle(LAPalette.amber)
+        } else {
+            // One line: past an hour "1:09:35" outgrew the 58 pt frame and the
+            // seconds wrapped (seen in CarPlay before the .small layout existed)
+            Text(timerAnchor(context.state), style: .timer)
+                .font(.system(size: 14, weight: .heavy, design: .monospaced))
+                .monospacedDigit()
+                .multilineTextAlignment(.trailing)
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+                .frame(maxWidth: 64)
+        }
+
+    } compactTrailing: {
+        HStack(spacing: 3) {
+            IslandPulseDot(isPaused: context.state.isPaused)
+            Text("\(context.state.matchedSegments.formatted())")
+                .font(.system(size: 14, weight: .bold))
+                .monospacedDigit()
+                .foregroundStyle(LAPalette.green)
+        }
+
+    } minimal: {
+        IslandPulseDot(isPaused: context.state.isPaused)
     }
 }
