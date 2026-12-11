@@ -118,7 +118,7 @@ private struct LockScreenTripView: View {
     let timerAnchor: Date
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 11) {
+        VStack(alignment: .leading, spacing: 9) {
             // Header: REC badge · trip name · timer
             HStack(spacing: 8) {
                 RecBadge(isPaused: state.isPaused)
@@ -165,24 +165,33 @@ private struct LockScreenTripView: View {
                     Image(systemName: "location.north.circle.fill")
                         .font(.system(size: 16))
                         .foregroundStyle(LAPalette.green)
+                    // Route on one line, the segment on its own line below, so
+                    // "KY884 → US231_S" isn't cut off. The matched count was a repeat of
+                    // the stat below. Card padding/spacing keep the whole view under the
+                    // 160 pt Live Activity cap, so the scale factors only act on width.
                     VStack(alignment: .leading, spacing: 1) {
-                        Text("NOW MATCHING")
-                            .font(.system(size: 11, weight: .bold))
-                            .kerning(0.5)
-                            .foregroundStyle(LAPalette.gray)
-                        Text(state.currentRoad)
+                        Text(roadParts.name)
                             .font(.system(size: 15, weight: .bold))
                             .foregroundStyle(.white)
                             .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                        if let detail = roadParts.detail {
+                            Text(detail)
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(LAPalette.gray)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.7)
+                                .accessibilityLabel(detail.replacingOccurrences(of: " → ", with: " to "))
+                        }
                     }
-                    Spacer()
-                    Text("\(state.matchedSegments.formatted()) matched")
-                        .font(.system(size: 13, weight: .bold))
-                        .foregroundStyle(LAPalette.green)
-                        .monospacedDigit()
+                    Spacer(minLength: 0)
                 }
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel(roadParts.detail == nil
+                    ? roadParts.name
+                    : "Now matching \(roadParts.name), \(roadParts.detail!.replacingOccurrences(of: " → ", with: " to "))")
                 .padding(.horizontal, 13)
-                .padding(.vertical, 9)
+                .padding(.vertical, 8)
                 .background(
                     LAPalette.green.opacity(0.16),
                     in: RoundedRectangle(cornerRadius: 11, style: .continuous)
@@ -206,9 +215,18 @@ private struct LockScreenTripView: View {
                 )
             }
         }
-        .padding(16)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
         .activityBackgroundTint(.black.opacity(0.8))
         .activitySystemActionForegroundColor(.white)
+    }
+
+    /// "FL I-95 · 12B → 13" → ("FL I-95", "12B → 13"); a status with no separator
+    /// ("Resumed tracking") stays whole on the first line.
+    private var roadParts: (name: String, detail: String?) {
+        let parts = state.currentRoad.components(separatedBy: " · ")
+        guard parts.count > 1 else { return (state.currentRoad, nil) }
+        return (parts[0], parts.dropFirst().joined(separator: " · "))
     }
 
     private var statDivider: some View {
@@ -411,6 +429,7 @@ private func roadTripDynamicIsland(_ context: ActivityViewContext<RoadTripAttrib
                     Text(context.state.currentRoad)
                         .font(.system(size: 14, weight: .bold))
                         .lineLimit(1)
+                        .minimumScaleFactor(0.75)
                 } else {
                     Text("Recording")
                         .font(.system(size: 14, weight: .bold))
