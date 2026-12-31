@@ -14,15 +14,16 @@ struct RegionDetailView: View {
     /// Full region name ("Illinois" for "IL") when the static catalog knows it.
     private var regionFullName: String? { GetStartedView.regionName(for: region) }
 
-    private var numFormatter: NumberFormatter {
+    /// Shared: every route row formats up to four numbers, and creating a formatter is slow
+    private static let numFormatter: NumberFormatter = {
         let f = NumberFormatter()
         f.numberStyle = .decimal
         f.maximumFractionDigits = 1
         return f
-    }
+    }()
 
     private func formatNumber(_ n: Double) -> String {
-        numFormatter.string(from: NSNumber(value: n)) ?? "\(n)"
+        Self.numFormatter.string(from: NSNumber(value: n)) ?? "\(n)"
     }
 
     var body: some View {
@@ -48,6 +49,7 @@ struct RegionDetailView: View {
         }
         .navigationTitle(regionFullName ?? region)
         .navigationBarTitleDisplayMode(.inline)
+        .sentryScreen("RegionDetail")
         .task {
             await load()
         }
@@ -228,17 +230,22 @@ struct RegionDetailView: View {
     // MARK: All routes — status by shape, not just color (audit §7)
 
     private var allRoutesCard: some View {
-        let sorted = routes.sorted { $0.clinchedMileage > $1.clinchedMileage }
-
-        return VStack(alignment: .leading, spacing: 0) {
+        VStack(alignment: .leading, spacing: 0) {
             TMDesign.sectionHeader("All routes · \(routes.count.formatted())")
                 .padding(.bottom, 8)
                 .accessibilityAddTraits(.isHeader)
 
-            ForEach(Array(sorted.enumerated()), id: \.element.id) { index, route in
-                routeRow(route)
-                if index < sorted.count - 1 {
-                    Rectangle().fill(TMDesign.hairline).frame(height: 1)
+            // Lazy: regions run to thousands of routes (1,177 in DEU-NW, 6,002 in FRA-OCC).
+            // Built all at once, reading every row's accessibility info blocked the main
+            // thread for 15 s (Sentry app-hang TRAVELMAPPING-H, 1.5).
+            LazyVStack(alignment: .leading, spacing: 0) {
+                ForEach(routes) { route in
+                    VStack(spacing: 0) {
+                        routeRow(route)
+                        if route.id != routes.last?.id {
+                            Rectangle().fill(TMDesign.hairline).frame(height: 1)
+                        }
+                    }
                 }
             }
         }
@@ -303,7 +310,8 @@ struct RegionDetailView: View {
             }
         }
         .padding(.vertical, 10)
-        .accessibilityElement(children: .combine)
+        // .ignore, not .combine: the label below replaces the children's text anyway
+        .accessibilityElement(children: .ignore)
         .accessibilityLabel(
             route.isClinched
                 ? "\(route.listName), clinched, \(formatNumber(convert(route.mileage))) \(unit)"
@@ -350,6 +358,8 @@ struct RegionDetailView: View {
                     clinchedMileage: r.clinchedMileage
                 )
             }
+            // Sorted once here for the "All routes" list instead of on every body pass
+            .sorted { $0.clinchedMileage > $1.clinchedMileage }
         } catch {
             errorMessage = error.localizedDescription
         }
