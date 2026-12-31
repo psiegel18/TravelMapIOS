@@ -48,6 +48,8 @@ struct TravelMappingApp: App {
     }()
 
 
+    @Environment(\.scenePhase) private var scenePhase
+
     init() {
         let buildChannel: String
         #if DEBUG
@@ -258,6 +260,16 @@ struct TravelMappingApp: App {
         WindowGroup {
             ContentView()
                 .background(FeedbackTriggerHost().frame(width: 0, height: 0))
+        }
+        // Sentry starts before UIApplication exists, so it assumes the app is active until told
+        // otherwise. A launch that never became active was reported as a freeze although the
+        // main thread was idle (TRAVELMAPPING-H, 1.5, Travelers).
+        .onChange(of: scenePhase, initial: true) { _, phase in
+            if phase == .active {
+                SentrySDK.resumeAppHangTracking()
+            } else {
+                SentrySDK.pauseAppHangTracking()
+            }
         }
     }
 }
